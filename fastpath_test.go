@@ -10,7 +10,8 @@ import (
 // Abort stops an endless loop whichever way its function was called: from
 // the interpreter's entry, by a direct call (a function without defers, a
 // method, a closure), by a dynamic call of a func value, and by a function's
-// call of itself, with or without defers, directly or through another.
+// call of itself, with or without defers, directly or through another; and
+// whether its steps are fused (fuse.go) or not.
 func TestAbortStopsLoops(t *testing.T) {
 	for name, src := range map[string]string{
 		"entry": `func Run() { for {} }`,
@@ -76,29 +77,68 @@ func Run() { down(100) }`,
 func b(n int) { a(n) }
 
 func Run() { a(100) }`,
+		// loops whose steps fuse: a compare ending the block, phis
+		// assigned by the branch
+		"counted": `func Run() {
+	for i := 0; i < 1; i *= 1 {
+	}
+}`,
+		"countedcall": `func spin(n uint) uint {
+	for i := uint(0); i != n; i += 2 {
+	}
+	return n
+}
+
+func Run() { _ = spin(1) }`,
+		"swap": `func Run() {
+	a, b := 1, 2
+	for a != 0 {
+		a, b = b, a
+	}
+}`,
+		"selfcounted": `func down(n int) {
+	if n == 0 {
+		for i := 0; i >= 0; i = (i + 1) & 7 {
+		}
+	}
+	down(n - 1)
+}
+
+func Run() { down(100) }`,
+		"strings": `func spin(s string) {
+	for t := s; t < "b"; t = s + t[:1] {
+	}
+}
+
+func Run() { spin("a") }`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			ctx := ixgo.NewContext(0)
-			interp, err := ctx.LoadInterp("main.go", "package main\n\n"+src+"\n")
-			if err != nil {
-				t.Fatal(err)
-			}
-			done := make(chan error, 1)
-			go func() {
-				_, err := interp.RunFunc("Run")
-				done <- err
-			}()
-			time.Sleep(50 * time.Millisecond)
-			interp.Abort()
-			select {
-			case err := <-done:
-				if err != nil {
-					t.Errorf("aborted run: %v", err)
-				}
-			case <-time.After(2 * time.Second):
-				t.Errorf("still running 2s after Abort")
-			}
+			eachFusion(t, func(t *testing.T) { abortStops(t, src) })
 		})
+	}
+}
+
+// abortStops runs src's Run, aborts it, and fails if it doesn't stop.
+func abortStops(t *testing.T, src string) {
+	ctx := ixgo.NewContext(0)
+	interp, err := ctx.LoadInterp("main.go", "package main\n\n"+src+"\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := interp.RunFunc("Run")
+		done <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	interp.Abort()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Errorf("aborted run: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Errorf("still running 2s after Abort")
 	}
 }
 

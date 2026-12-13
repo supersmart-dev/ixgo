@@ -121,6 +121,7 @@ type function struct {
 	Blocks     []int                        // block offset
 	stack      []value                      // results args envs datas
 	ssaInstrs  []ssa.Instruction            // org ssa instr
+	branches   []*branch                    // to place once compiled (fuse.go)
 	base       int                          // base of interp
 	nres       int                          // results count
 	narg       int                          // arguments count
@@ -612,6 +613,9 @@ func makeInstr(interp *Interp, pfn *function, instr ssa.Instruction) func(fr *fr
 	case *ssa.Call:
 		return makeCallInstr(pfn, interp, instr, &instr.Call)
 	case *ssa.BinOp:
+		if fusedCond(pfn, instr) {
+			return nil // the If ending its block compares (fuse.go)
+		}
 		switch instr.Op {
 		case token.ADD:
 			return makeBinOpADD(pfn, instr)
@@ -1017,11 +1021,17 @@ func makeInstr(interp *Interp, pfn *function, instr ssa.Instruction) func(fr *fr
 		}
 	// Instructions executed for effect
 	case *ssa.Jump:
+		if pfn.fuses() {
+			return makeJump(pfn, instr)
+		}
 		return func(fr *frame) {
 			fr.pred, fr.block = fr.block.Index, fr.block.Succs[0]
 			fr.ipc = fr.pfn.Blocks[fr.block.Index]
 		}
 	case *ssa.If:
+		if pfn.fuses() {
+			return makeIf(pfn, instr)
+		}
 		ic, kc, vc := pfn.regIndex3(instr.Cond)
 		if kc == kindConst {
 			if xtype.Bool(vc) {

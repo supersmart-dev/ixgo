@@ -428,6 +428,7 @@ func (visit *visitor) function(fn *ssa.Function) {
 		}
 	}
 	pfn.makeInstr = nil
+	pfn.placeBranches()
 	pfn.base = visit.base
 	visit.base += len(pfn.ssaInstrs) + 2
 	pfn.initPool()
