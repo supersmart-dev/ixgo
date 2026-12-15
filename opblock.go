@@ -542,37 +542,71 @@ func makeInstr(interp *Interp, pfn *function, instr ssa.Instruction) func(fr *fr
 			}
 			phis = append(phis, phi)
 		}
+		// edges[b] holds, for a frame arriving from block b, the register
+		// each phi reads (phi order); nil when b is not a predecessor, and
+		// the phis then do nothing. A block listed twice among the
+		// predecessors takes its first edge, as Go's SSA interpreter does.
 		ir := make([]register, len(phis))
-		ie := make([][]register, len(phis))
 		for i, phi := range phis {
 			ir[i] = pfn.regIndex(phi)
-			ie[i] = make([]register, len(phi.Edges))
-			for j, edge := range phi.Edges {
-				ie[i][j] = pfn.regIndex(edge)
+		}
+		edges := make([][]register, len(block.Parent().Blocks))
+		for j, pred := range block.Preds {
+			if edges[pred.Index] != nil {
+				continue
+			}
+			row := make([]register, len(phis))
+			for i, phi := range phis {
+				row[i] = pfn.regIndex(phi.Edges[j])
+			}
+			edges[pred.Index] = row
+		}
+		if len(phis) == 1 {
+			ir0 := ir[0]
+			edge0 := make([]register, len(edges))
+			known := make([]bool, len(edges))
+			for b, row := range edges {
+				if row != nil {
+					edge0[b], known[b] = row[0], true
+				}
+			}
+			return func(fr *frame) {
+				if pred := fr.pred; uint(pred) < uint(len(known)) && known[pred] {
+					fr.stack[ir0] = fr.stack[edge0[pred]]
+				}
+			}
+		}
+		if len(phis) == 2 {
+			ir0, ir1 := ir[0], ir[1]
+			return func(fr *frame) {
+				if pred := fr.pred; uint(pred) < uint(len(edges)) {
+					if src := edges[pred]; src != nil {
+						v0, v1 := fr.stack[src[0]], fr.stack[src[1]]
+						fr.stack[ir0], fr.stack[ir1] = v0, v1
+					}
+				}
 			}
 		}
 		return func(fr *frame) {
-			predIndex := -1
-			for i, pred := range block.Preds {
-				if fr.pred == pred.Index {
-					predIndex = i
-					break
-				}
+			pred := fr.pred
+			if uint(pred) >= uint(len(edges)) {
+				return
 			}
-			if predIndex < 0 {
+			src := edges[pred]
+			if src == nil {
 				return
 			}
 			// Phi nodes are parallel assignments: read every input before
 			// overwriting any register that another phi may use.
-			if cap(fr.phiVals) < len(phis) {
-				fr.phiVals = make([]value, len(phis))
+			if cap(fr.phiVals) < len(src) {
+				fr.phiVals = make([]value, len(src))
 			}
-			values := fr.phiVals[:len(phis)]
-			for i := range phis {
-				values[i] = fr.reg(ie[i][predIndex])
+			values := fr.phiVals[:len(src)]
+			for i, r := range src {
+				values[i] = fr.stack[r]
 			}
-			for i := range phis {
-				fr.setReg(ir[i], values[i])
+			for i, r := range ir {
+				fr.stack[r] = values[i]
 			}
 		}
 	case *ssa.Call:
